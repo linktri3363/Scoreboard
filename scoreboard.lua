@@ -1,8 +1,8 @@
--- Scoreboard addon for Windower4. See readme.md for a complete description.
+-- Scoreboard addon for Windower4. See readme.txt for a complete description.
 
 _addon.name = 'Scoreboard'
 _addon.author = 'Suji'
-_addon.version = '1.15'
+_addon.version = '1.16'
 _addon.commands = {'sb', 'scoreboard'}
 
 require('tables')
@@ -56,11 +56,21 @@ default_settings.display.text.blue = 255
 
 settings = config.load(default_settings)
 
+-- Add-effect message IDs that mean the damage came from a skillchain.
+local skillchain_messages = S{
+    196, 223, 288, 289, 290, 291, 292, 293, 294, 295, 296, 297, 298, 299,
+    300, 301, 302, 385, 386, 387, 388, 389, 390, 391, 392, 393, 394, 395,
+    396, 397, 398, 732, 767, 768, 769, 770,
+}
+
+-- Ranged non-crit hit message IDs (157 = Barrage).
+local ranged_hit_messages = S{157, 352, 576, 577}
+
 -- Accepts msg as a string or a table
 function sb_output(msg)
     local prefix = 'SB: '
     local color  = settings['sbcolor']
-    
+
     if type(msg) == 'table' then
         for _, line in ipairs(msg) do
             windower.add_to_chat(color, prefix .. line)
@@ -70,16 +80,37 @@ function sb_output(msg)
     end
 end
 
+-- On/off settings changed with //sb set <flag> true|false.
+-- Key is the lowercase settings key, value is the display name.
+local boolean_settings = {
+    combinepets            = 'CombinePets',
+    showallidps            = 'ShowAlliDPS',
+    resetfilters           = 'ResetFilters',
+    showfellow             = 'ShowFellow',
+    oneperline             = 'OnePerLine',
+    compactsc              = 'CompactSC',
+    creditpetdamagetoowner = 'CreditPetDamageToOwner',
+}
+
+-- Parses a whole number in [min, max]; returns nil when invalid.
+local function parse_int(str, min, max)
+    local n = tonumber(str)
+    if not n or n ~= math.floor(n) or n < min or n > max then
+        return nil
+    end
+    return n
+end
+
+local function is_player_name(str)
+    return str ~= nil and str:match('^[a-zA-Z]+$') ~= nil
+end
+
 -- Handle addon args
 windower.register_event('addon command', function()
     local chatmodes = S{'s', 'l', 'l2', 'p', 't', 'say', 'linkshell', 'linkshell2', 'party', 'tell', 'echo'}
+    local tellmodes = S{'t', 'tell'}
 
     return function(command, ...)
-        if command == 'e' then
-            assert(loadstring(table.concat({...}, ' ')))()
-            return
-        end
-
         command = (command or 'help'):lower()
         local params = {...}
 
@@ -97,118 +128,82 @@ windower.register_event('addon command', function()
             sb_output('sb visible : Toggles scoreboard visibility')
             sb_output('sb stat <stat> [<player>] : Shows specific damage stats. Respects filters. If player isn\'t specified, stats for everyone are displayed.')
             sb_output('  Valid stats are: '..dps_db.player_stat_fields:tostring():stripchars('{}"'))
+            sb_output('sb save [<filename>] : Saves the current parse to data/parses/')
             sb_output('sb set <flag> <value> : Sets configuration variables')
             sb_output('  Valid flags are: CombinePets, NumPlayers, BGTransparency, Font, SBColor, ShowAlliDPS, ResetFilters, ShowFellow, OnePerLine, CompactSC, CreditPetDamageToOwner')
         elseif command == 'pos' then
-            if params[2] then
-                local posx, posy = tonumber(params[1]), tonumber(params[2])
-                settings.display.pos.x = posx
-                settings.display.pos.y = posy
-                config.save(settings)
-                display:set_position(posx, posy)
+            local posx, posy = tonumber(params[1]), tonumber(params[2])
+            if not posx or not posy then
+                error('Usage: //sb pos <x> <y>')
+                return
             end
+            settings.display.pos.x = posx
+            settings.display.pos.y = posy
+            config.save(settings)
+            display:set_position(posx, posy)
         elseif command == 'set' then
             if not params[2] then
+                error('Usage: //sb set <flag> <value>. See //sb help')
                 return
             end
 
-            local setting = params[1]
-            if setting:lower() == 'combinepets' then
-                if params[2]:lower() == 'true' then
-                    settings.combinepets = true
-                elseif params[2]:lower() == 'false' then
-                    settings.combinepets = false
+            local setting = params[1]:lower()
+            local value   = params[2]
+
+            if boolean_settings[setting] then
+                local label = boolean_settings[setting]
+                if value:lower() == 'true' then
+                    settings[setting] = true
+                elseif value:lower() == 'false' then
+                    settings[setting] = false
                 else
-                    error("Invalid value for 'CombinePets'. Must be true or false.")
+                    error("Invalid value for '" .. label .. "'. Must be true or false.")
                     return
                 end
                 settings:save()
-                sb_output("Setting 'CombinePets' set to " .. tostring(settings.combinepets))
-            elseif setting:lower() == 'numplayers' then
-                settings.numplayers = tonumber(params[2])
+                display:update()
+                sb_output("Setting '" .. label .. "' set to " .. tostring(settings[setting]))
+            elseif setting == 'numplayers' then
+                local n = parse_int(value, 1, 64)
+                if not n then
+                    error("Invalid value for 'NumPlayers'. Must be a whole number from 1 to 64.")
+                    return
+                end
+                settings.numplayers = n
                 settings:save()
                 display:update()
                 sb_output("Setting 'NumPlayers' set to " .. settings.numplayers)
-            elseif setting:lower() == 'bgtransparency' then
-                settings.display.bg.alpha  = tonumber(params[2])
+            elseif setting == 'bgtransparency' then
+                local n = parse_int(value, 0, 255)
+                if not n then
+                    error("Invalid value for 'BGTransparency'. Must be a whole number from 0 to 255.")
+                    return
+                end
+                settings.display.bg.alpha = n
                 settings:save()
-                display:update()
+                display:apply_bg_alpha(n)
                 sb_output("Setting 'BGTransparency' set to " .. settings.display.bg.alpha)
-            elseif setting:lower() == 'font' then
-                settings.display.text.font = params[2]
+            elseif setting == 'font' then
+                -- Font names can contain spaces ("Courier New"), so join the rest of the args.
+                local font = table.concat(params, ' ', 2)
+                if not display:apply_font(font) then
+                    error("Invalid font '" .. font .. "'. Valid fonts: " .. Display.valid_fonts:concat(', '))
+                    return
+                end
+                settings.display.text.font = font
                 settings:save()
-                display:update()
                 sb_output("Setting 'Font' set to " .. settings.display.text.font)
-            elseif setting:lower() == 'sbcolor' then
-                settings.sbcolor = tonumber(params[2])
+            elseif setting == 'sbcolor' then
+                local n = parse_int(value, 0, 511)
+                if not n then
+                    error("Invalid value for 'SBColor'. Must be a whole number from 0 to 511.")
+                    return
+                end
+                settings.sbcolor = n
                 settings:save()
                 sb_output("Setting 'SBColor' set to " .. settings.sbcolor)
-            elseif setting:lower() == 'showallidps' then
-                if params[2]:lower() == 'true' then
-                    settings.showallidps = true
-                elseif params[2]:lower() == 'false' then
-                    settings.showallidps = false
-                else
-                    error("Invalid value for 'ShowAlliDPS'. Must be true or false.")
-                    return
-                end
-                settings:save()
-                sb_output("Setting 'ShowAlliDPS' set to " .. tostring(settings.showallidps))
-            elseif setting:lower() == 'resetfilters' then
-                if params[2]:lower() == 'true' then
-                    settings.resetfilters = true
-                elseif params[2]:lower() == 'false' then
-                    settings.resetfilters = false
-                else
-                    error("Invalid value for 'ResetFilters'. Must be true or false.")
-                    return
-                end
-                settings:save()
-                sb_output("Setting 'ResetFilters' set to " .. tostring(settings.resetfilters))
-            elseif setting:lower() == 'showfellow' then
-                if params[2]:lower() == 'true' then
-                    settings.showfellow = true
-                elseif params[2]:lower() == 'false' then
-                    settings.showfellow = false
-                else
-                    error("Invalid value for 'ShowFellow'. Must be true or false.")
-                    return
-                end
-                settings:save()
-                sb_output("Setting 'ShowFellow' set to " .. tostring(settings.showfellow))
-            elseif setting:lower() == 'oneperline' then
-                if params[2]:lower() == 'true' then
-                    settings.oneperline = true
-                elseif params[2]:lower() == 'false' then
-                    settings.oneperline = false
-                else
-                    error("Invalid value for 'OnePerLine'. Must be true or false.")
-                    return
-                end
-                settings:save()
-                sb_output("Setting 'OnePerLine' set to " .. tostring(settings.oneperline))
-            elseif setting:lower() == 'compactsc' then
-                if params[2]:lower() == 'true' then
-                    settings.compactsc = true
-                elseif params[2]:lower() == 'false' then
-                    settings.compactsc = false
-                else
-                    error("Invalid value for 'CompactSC'. Must be true or false.")
-                    return
-                end
-                settings:save()
-                sb_output("Setting 'CompactSC' set to " .. tostring(settings.compactsc))
-            elseif setting:lower() == 'creditpetdamagetoowner' then
-                if params[2]:lower() == 'true' then
-                    settings.creditpetdamagetoowner = true
-                elseif params[2]:lower() == 'false' then
-                    settings.creditpetdamagetoowner = false
-                else
-                    error("Invalid value for 'CreditPetDamageToOwner'. Must be true or false.")
-                    return
-                end
-                settings:save()
-                sb_output("Setting 'CreditPetDamageToOwner' set to " .. tostring(settings.creditpetdamagetoowner))
+            else
+                error("Unknown setting '" .. params[1] .. "'. See //sb help")
             end
         elseif command == 'reset' then
             reset()
@@ -218,13 +213,13 @@ windower.register_event('addon command', function()
 
             if arg then
                 if chatmodes:contains(arg) then
-                    if arg == 't' or arg == 'tell' then
+                    if tellmodes:contains(arg) then
                         if not arg2 then
-                            -- should be a valid player name
                             error('Invalid argument for report t: Please include player target name.')
                             return
-                        elseif not arg2:match('^[a-zA-Z]+$') then
+                        elseif not is_player_name(arg2) then
                             error('Invalid argument for report t: ' .. arg2)
+                            return
                         end
                     end
                 else
@@ -236,8 +231,8 @@ windower.register_event('addon command', function()
             display:report_summary(arg, arg2)
 
         elseif command == 'visible' then
-            display:update()
             display:visibility(not settings.visible)
+            display:update()
 
         elseif command == 'filter' then
             local subcmd
@@ -247,10 +242,17 @@ windower.register_event('addon command', function()
                 error('Invalid option to //sb filter. See //sb help')
                 return
             end
-            
+
             if subcmd == 'add' then
+                if not params[2] then
+                    error('Usage: //sb filter add <mob1> <mob2> ...')
+                    return
+                end
                 for i=2, #params do
-                    dps_db:add_filter(params[i])
+                    local ok, err = dps_db:add_filter(params[i])
+                    if not ok then
+                        error('Invalid filter pattern "' .. params[i] .. '": ' .. tostring(err))
+                    end
                 end
                 display:update()
             elseif subcmd == 'clear' then
@@ -276,40 +278,45 @@ windower.register_event('addon command', function()
                       dps_db.player_stat_fields:tostring():stripchars('{}"'))
                 return
             end
-            
+
             local stat = params[1]:lower()
             local arg2 = params[2] -- either a player name or a chatmode
             local arg3 = params[3] -- can only be a chatmode
 
             -- The below logic is obviously bugged if there happens to be a player named "say",
             -- "party", "linkshell" etc but I don't care enough to account for those people!
-            
+
+            local player, chatmode, telltarget
             if chatmodes:contains(arg2) then
                 -- Arg2 is a chatmode so we assume this is a 3-arg version (no player specified)
-                display:report_stat(stat, {chatmode = arg2, telltarget = arg3})
+                chatmode, telltarget = arg2, arg3
             else
                 -- Arg2 is not a chatmode, so we assume it's a player name and then see
                 -- if arg3 looks like an optional chatmode.
-                if arg2 and not arg2:match('^[a-zA-Z]+$') then
-                    -- should be a valid player name
-                    error('Invalid argument for reportstat t ' .. arg2)
+                if arg2 and not is_player_name(arg2) then
+                    error('Invalid player name for reportstat: ' .. arg2)
                     return
                 end
-                
+
                 if arg3 and not chatmodes:contains(arg3) then
-                    error('Invalid argument for reportstat t ' .. arg2 .. ', must be a valid chatmode.')
+                    error('Invalid argument for reportstat ' .. arg3 .. ', must be a valid chatmode.')
                     return
                 end
-                
-                display:report_stat(stat, {player = arg2, chatmode = arg3, telltarget = params[4]})
+                player, chatmode, telltarget = arg2, arg3, params[4]
             end
-        elseif command == 'fields' then
-            error("Not implemented yet.")
-            return
+
+            -- The tell target ends up inside a windower.send_command string, so it
+            -- must be a plain name (no spaces or ';' that could chain extra commands).
+            if tellmodes:contains(chatmode) and not is_player_name(telltarget) then
+                error('Invalid argument for reportstat t: Please include a valid player target name.')
+                return
+            end
+
+            display:report_stat(stat, {player = player, chatmode = chatmode, telltarget = telltarget})
         elseif command == 'save' then
             if params[1] then
-                if not params[1]:match('^[a-ZA-Z0-9_-,.:]+$') then
-                    error("Invalid filename: " .. params[1])
+                if not params[1]:match('^[%w_%-%.]+$') then
+                    error("Invalid filename: " .. params[1] .. " (letters, digits, '_', '-' and '.' only)")
                     return
                 end
                 save(params[1])
@@ -329,30 +336,35 @@ local months = {
 }
 
 
+-- Writes the current parse (damage summary plus every stat) to data/parses/.
 function save(filename)
+    if dps_db:empty() then
+        sb_output('Nothing to save yet.')
+        return
+    end
+
     if not filename then
         local date = os.date("*t", os.time())
-        filename = string.format("sb_%s-%d-%d-%d-%d.txt",
+        filename = string.format("sb_%s-%d-%d-%d-%02d.txt",
                                   months[date.month],
                                   date.day,
                                   date.year,
                                   date.hour,
                                   date.min)
     end
+
+    -- Never overwrite an existing parse: name.txt -> name.1.txt -> name.2.txt ...
+    local base, ext = filename:match('^(.*)(%.[^%.]+)$')
+    if not base then base, ext = filename, '' end
     local parse = file.new('data/parses/' .. filename)
-
-    if parse:exists() then
-        local dup_path = file.new(parse.path)
-        local dup = 0
-
-        while dup_path:exists() do
-            dup_path = file.new(parse.path .. '.' .. dup)
-            dup = dup + 1
-        end
-        parse = dup_path
+    local dup = 1
+    while parse:exists() do
+        parse = file.new('data/parses/' .. base .. '.' .. dup .. ext)
+        dup = dup + 1
     end
 
-    parse:create()
+    parse:write(display:build_parse_text())
+    sb_output('Parse saved to ' .. parse.path)
 end
 
 
@@ -370,20 +382,49 @@ end
 display = Display:new(settings, dps_db)
 
 
--- Keep updates flowing
-local function update_dps_clock()
+-- Returns the player's pet mob (or nil).
+local function get_own_pet(player)
+    local player_mob = windower.ffxi.get_mob_by_id(player.id)
+    if player_mob and player_mob.pet_index then
+        return windower.ffxi.get_mob_by_index(player_mob.pet_index)
+    end
+end
+
+-- True while you, your pet, or anyone in your alliance (or their pet) is engaged.
+-- Drives the DPS clock, so support jobs hanging back still get a running clock.
+local function in_battle()
     local player = windower.ffxi.get_player()
-    local pet
-    if player ~= nil then
-        local player_mob = windower.ffxi.get_mob_by_id(player.id)
-        if player_mob ~= nil then
-            local pet_index = player_mob.pet_index
-            if pet_index ~= nil then
-                pet = windower.ffxi.get_mob_by_index(pet_index)
+    if not player then
+        return false
+    end
+    if player.in_combat then
+        return true
+    end
+    local pet = get_own_pet(player)
+    if pet ~= nil and pet.status == 1 then
+        return true
+    end
+
+    for _, member in pairs(windower.ffxi.get_party()) do
+        if type(member) == 'table' and member.mob then
+            if member.mob.status == 1 then
+                return true
+            end
+            if member.mob.pet_index and member.mob.pet_index > 0 then
+                local member_pet = windower.ffxi.get_mob_by_index(member.mob.pet_index)
+                if member_pet and member_pet.status == 1 then
+                    return true
+                end
             end
         end
     end
-    if player and (player.in_combat or (pet ~= nil and pet.status == 1)) then
+    return false
+end
+
+
+-- Keep updates flowing
+local function update_dps_clock()
+    if in_battle() then
         dps_clock:advance()
     else
         dps_clock:pause()
@@ -401,8 +442,11 @@ function get_ally_mob_ids()
     for _, member in pairs(party) do
         if type(member) == 'table' and member.mob then
             allies:append(member.mob.id)
-            if member.mob.pet_index and member.mob.pet_index> 0 and windower.ffxi.get_mob_by_index(member.mob.pet_index) then
-                allies:append(windower.ffxi.get_mob_by_index(member.mob.pet_index).id)
+            if member.mob.pet_index and member.mob.pet_index > 0 then
+                local pet = windower.ffxi.get_mob_by_index(member.mob.pet_index)
+                if pet then
+                    allies:append(pet.id)
+                end
             end
         end
     end
@@ -413,7 +457,7 @@ function get_ally_mob_ids()
             allies:append(fellow.id)
         end
     end
-    
+
     return allies
 end
 
@@ -425,95 +469,91 @@ function mob_is_ally(mob_id)
 end
 
 
-function action_handler(raw_actionpacket)
-    local actionpacket = ActionPacket.new(raw_actionpacket)
-    
-    local category = actionpacket:get_category_string()
-
-    local player = windower.ffxi.get_player()
-    local pet
-    if player ~= nil then
-        local player_mob = windower.ffxi.get_mob_by_id(player.id)
-        if player_mob ~= nil then
-            local pet_index = player_mob.pet_index
-            if pet_index ~= nil then
-                pet = windower.ffxi.get_mob_by_index(pet_index)
-            end
-        end
+-- Credits the HP change described by an effect (main/add/spike) to `actor` against `mob`.
+-- `subject` is whose HP changed ('target' = the mob was hit, 'actor' = the mob took
+-- spike damage). HP the mob gained counts as negative damage.
+local function add_hp_effect(mob, actor, effect, subject)
+    if effect and effect.conclusion and effect.conclusion.subject == subject
+       and T(effect.conclusion.objects):contains('HP') and effect.param ~= 0 then
+        local healed = (subject == 'target' and effect.conclusion.verb == 'gains')
+                    or (subject == 'actor'  and effect.conclusion.verb ~= 'loses')
+        dps_db:add_damage(mob, actor, (healed and -1 or 1) * effect.param)
     end
-    if not player or not (windower.ffxi.get_player().in_combat or (pet ~= nil and pet.status == 1)) then
-        -- nothing to do
+end
+
+
+function action_handler(raw_actionpacket)
+    -- Always parse: alliance damage counts even when you're not engaged yourself
+    -- (e.g. healing or supporting from the back line).
+    if not windower.ffxi.get_player() then
         return
     end
-    
+
+    local actionpacket = ActionPacket.new(raw_actionpacket)
+
+    -- Build the ally list once per packet instead of twice per sub-action.
+    local allies = S(get_ally_mob_ids())
+    local actor_is_ally = allies:contains(actionpacket.raw.actor_id)
+
+    -- Resolved lazily: most packets (mob vs. non-ally) never need it.
+    local actor_name
+    local function get_actor_name()
+        actor_name = actor_name or create_mob_name(actionpacket)
+        return actor_name
+    end
+
     for target in actionpacket:get_targets() do
+        local target_is_ally = allies:contains(target.raw.id)
+
         for subactionpacket in target:get_actions() do
-            if (mob_is_ally(actionpacket.raw.actor_id) and not mob_is_ally(target.raw.id)) then
+            if actor_is_ally and not target_is_ally then
                 -- Ignore actions within the alliance, but parse all alliance-outwards or outwards-alliance packets.
+                local mob   = target:get_name()
                 local main  = subactionpacket:get_basic_info()
                 local add   = subactionpacket:get_add_effect()
                 local spike = subactionpacket:get_spike_effect()
-                if main.message_id == 1 then
-                    dps_db:add_m_hit(target:get_name(), create_mob_name(actionpacket), main.param)
-                elseif main.message_id == 67 then
-                    dps_db:add_m_crit(target:get_name(), create_mob_name(actionpacket), main.param)
-                elseif main.message_id == 15 or main.message_id == 63 then
-                    dps_db:incr_misses(target:get_name(), create_mob_name(actionpacket))
-                elseif main.message_id == 353 then
-                    dps_db:add_r_crit(target:get_name(), create_mob_name(actionpacket), main.param)
-                elseif T{157, 352, 576, 577}:contains(main.message_id) then
-                    dps_db:add_r_hit(target:get_name(), create_mob_name(actionpacket), main.param)
-                elseif main.message_id == 353 then
-                    dps_db:add_r_crit(target:get_name(), create_mob_name(actionpacket), main.param)
-                elseif main.message_id == 354 then
-                    dps_db:incr_r_misses(target:get_name(), create_mob_name(actionpacket))
-                elseif main.message_id == 188 then
-                    dps_db:incr_ws_misses(target:get_name(), create_mob_name(actionpacket))
+                local msg   = main.message_id
+
+                if msg == 1 then
+                    dps_db:add_m_hit(mob, get_actor_name(), main.param)
+                elseif msg == 67 then
+                    dps_db:add_m_crit(mob, get_actor_name(), main.param)
+                elseif msg == 15 or msg == 63 then
+                    dps_db:incr_misses(mob, get_actor_name())
+                elseif msg == 353 then
+                    dps_db:add_r_crit(mob, get_actor_name(), main.param)
+                elseif ranged_hit_messages:contains(msg) then
+                    dps_db:add_r_hit(mob, get_actor_name(), main.param)
+                elseif msg == 354 then
+                    dps_db:incr_r_misses(mob, get_actor_name())
+                elseif msg == 188 then
+                    dps_db:incr_ws_misses(mob, get_actor_name())
                 elseif main.resource and main.resource == 'weapon_skills' and main.conclusion then
-                    dps_db:add_ws_damage(target:get_name(), create_mob_name(actionpacket), main.param, main.spell_id)
+                    dps_db:add_ws_damage(mob, get_actor_name(), main.param, main.spell_id)
                 -- Siren's Hysteric Assault does HP drain and falls under message_id 802
-                elseif main.message_id == 802 then
-                    dps_db:add_damage(target:get_name(), create_mob_name(actionpacket), main.param)
-                elseif main.conclusion then
-                    if main.conclusion.subject == 'target' and T(main.conclusion.objects):contains('HP') and main.param ~= 0 then
-                        dps_db:add_damage(target:get_name(), create_mob_name(actionpacket), (main.conclusion.verb == 'gains' and -1 or 1)*main.param)
-                    end
+                elseif msg == 802 then
+                    dps_db:add_damage(mob, get_actor_name(), main.param)
+                else
+                    add_hp_effect(mob, get_actor_name(), main, 'target')
                 end
-                
+
                 if add and add.conclusion then
-                    local actor_name = create_mob_name(actionpacket)
-                    if not settings.compactsc then
-                        if T{196,223,288,289,290,291,292,
-                            293,294,295,296,297,298,299,
-                            300,301,302,385,386,387,388,
-                            389,390,391,392,393,394,395,
-                            396,397,398,732,767,768,769,770}:contains(add.message_id) then
-                            actor_name = string.format("Skillchain (%s)", actor_name:sub(1, 3))
-                        end
-                    else
-                        if T{196,223,288,289,290,291,292,
-                            293,294,295,296,297,298,299,
-                            300,301,302,385,386,387,388,
-                            389,390,391,392,393,394,395,
-                            396,397,398,732,767,768,769,770}:contains(add.message_id) then
-                            actor_name = string.format("SC:%s", actor_name:sub(1, 13))
+                    local add_actor = get_actor_name()
+                    if skillchain_messages:contains(add.message_id) then
+                        if settings.compactsc then
+                            add_actor = string.format("SC:%s", add_actor:sub(1, 13))
+                        else
+                            add_actor = string.format("Skillchain (%s)", add_actor:sub(1, 3))
                         end
                     end
-                    if add.conclusion.subject == 'target' and T(add.conclusion.objects):contains('HP') and add.param ~= 0 then
-                        dps_db:add_damage(target:get_name(), actor_name, (add.conclusion.verb == 'gains' and -1 or 1)*add.param)
-                    end
+                    add_hp_effect(mob, add_actor, add, 'target')
                 end
-                if spike and spike.conclusion then
-                    if spike.conclusion.subject == 'target' and T(spike.conclusion.objects):contains('HP') and spike.param ~= 0 then
-                        dps_db:add_damage(target:get_name(), create_mob_name(actionpacket), (spike.conclusion.verb == 'gains' and -1 or 1)*spike.param)
-                    end
-                end
-            elseif (mob_is_ally(target.raw.id) and not mob_is_ally(actionpacket.raw.actor_id)) then
+                add_hp_effect(mob, get_actor_name(), spike, 'target')
+            elseif target_is_ally and not actor_is_ally then
+                -- Enemy hit an ally that has spikes up: credit the spike damage to the ally.
                 local spike = subactionpacket:get_spike_effect()
                 if spike and spike.conclusion then
-                    if spike.conclusion.subject == 'actor' and T(spike.conclusion.objects):contains('HP') and spike.param ~= 0 then
-                        dps_db:add_damage(create_mob_name(actionpacket), target:get_name(), (spike.conclusion.verb == 'loses' and 1 or -1)*spike.param)
-                    end
+                    add_hp_effect(get_actor_name(), target:get_name(), spike, 'actor')
                 end
             end
         end
@@ -522,47 +562,58 @@ end
 
 ActionPacket.open_listener(action_handler)
 
-    function find_pet_owner_name(actionpacket)
-        local pet = windower.ffxi.get_mob_by_id(actionpacket:get_id())
-        local party = windower.ffxi.get_party()
-        
-        local name = nil
-        
-        for _, member in pairs(party) do
-            if type(member) == 'table' and member.mob then
-                if member.mob.pet_index and member.mob.pet_index> 0 and pet.index == member.mob.pet_index then
-                    name = member.mob.name
-                    break
-                end
+-- Returns (owner_name, pet_name) if the packet's actor is an alliance member's pet,
+-- otherwise (nil, actor_name_or_nil).
+function find_pet_owner_name(actionpacket)
+    local pet = windower.ffxi.get_mob_by_id(actionpacket:get_id())
+    if not pet then
+        -- Actor already despawned or out of memory (e.g. a released pet).
+        return nil, nil
+    end
+
+    local party = windower.ffxi.get_party()
+    for _, member in pairs(party) do
+        if type(member) == 'table' and member.mob then
+            if member.mob.pet_index and member.mob.pet_index > 0 and pet.index == member.mob.pet_index then
+                return member.mob.name, pet.name
             end
         end
-        return name, pet.name
     end
+    return nil, pet.name
+end
 
 function create_mob_name(actionpacket)
     local actor = actionpacket:get_actor_name()
-    local result = ''
     local owner, pet = find_pet_owner_name(actionpacket)
-    if owner ~= nil then
-        if pet == nil then
-            return actor
-        elseif settings.combinepets then
-            result = "Pets"
-        elseif settings.creditpetdamagetoowner then
-            result = owner
-        else
-            result = string.sub(pet, 1, 8) .. " (" .. string.sub(owner, 1, 3) .. ")"
-        end
-        return result
-    else
+    if owner == nil or pet == nil then
         return actor
+    end
+
+    -- CreditPetDamageToOwner wins over CombinePets when both are on:
+    -- it's the more specific request.
+    if settings.creditpetdamagetoowner then
+        return owner
+    elseif settings.combinepets then
+        return "Pets"
+    else
+        return string.sub(pet, 1, 8) .. " (" .. string.sub(owner, 1, 3) .. ")"
     end
 end
 
+
+-- config.register fires on load and again on every character change. Start the
+-- update loop only once; previously each login stacked another copy of it.
+local update_loop_started = false
 config.register(settings, function(settings)
-    update_dps_clock:loop(settings.UpdateFrequency)
-    display:visibility(display.visible and windower.ffxi.get_info().logged_in)
+    if not update_loop_started then
+        update_loop_started = true
+        update_dps_clock:loop(settings.UpdateFrequency)
+    end
+    display:refresh_visibility()
 end)
+
+windower.register_event('login', function() display:refresh_visibility() end)
+windower.register_event('logout', function() display:refresh_visibility(false) end)
 
 
 --[[

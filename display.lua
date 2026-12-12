@@ -2,12 +2,10 @@
 local texts = require('texts')
 
 local Display = {
-    visible = true,
-    settings = nil,
     tb_name = 'scoreboard'
 }
 
-local valid_fonts = T{
+Display.valid_fonts = T{
     'fixedsys',
     'lucida console',
     'courier',
@@ -17,64 +15,69 @@ local valid_fonts = T{
     'dejavu sans mono'
 }
 
-local valid_fields = T{
-    'name',
-    'dps',
-    'percent',
-    'total',
-    'mavg',
-    'mrange',
-    'critavg',
-    'critrange',
-    'ravg',
-    'rrange',
-    'rcritavg',
-    'rcritrange',
-    'acc',
-    'racc',
-    'crit',
-    'rcrit',
-    'wsavg'
-}
-
 
 function Display:set_position(posx, posy)
     self.text:pos(posx, posy)
 end
 
 function Display:new(settings, db)
-    local repr = setmetatable({db = db}, self)
-    self.settings = settings
+    -- All state lives on the instance, not on the Display class table.
+    local repr = setmetatable({db = db, settings = settings, shown = false}, self)
     self.__index = self
-    self.visible = settings.visible
 
-    self.text = texts.new(settings.display, settings)
+    repr.text = texts.new(settings.display, settings)
 
-    if not valid_fonts:contains(self.settings.display.text.font:lower()) then
-        error('Invalid font specified: ' .. self.settings.display.text.font)
-        self.text:font(self.settings.display.text.font)
-        self.text:size(self.settings.display.text.fontsize)
-    else
-        self.text:font(self.settings.display.text.font, 'consolas', 'courier new', 'monospace')
-        self.text:size(self.settings.display.text.size)
+    if not repr:apply_font(settings.display.text.font) then
+        windower.add_to_chat(167, 'Scoreboard: invalid font "' .. tostring(settings.display.text.font) ..
+                                  '", using Courier New. Valid fonts: ' .. Display.valid_fonts:concat(', '))
+        repr:apply_font('Courier New')
     end
+    repr.text:size(settings.display.text.size)
 
-    self:visibility(self.visible)
+    repr:refresh_visibility()
 
     return repr
 end
 
 
+-- Sets the font if it's one of the supported monospace fonts. Returns true on success.
+function Display:apply_font(font)
+    if type(font) ~= 'string' or not Display.valid_fonts:contains(font:lower()) then
+        return false
+    end
+    self.text:font(font, 'consolas', 'courier new', 'monospace')
+    return true
+end
+
+
+function Display:apply_bg_alpha(alpha)
+    self.text:bg_alpha(alpha)
+end
+
+
+-- User toggle: remembers the choice in settings and applies it.
 function Display:visibility(v)
-    if v then
+    self.settings.visible = v
+    self.settings:save()
+    self:refresh_visibility()
+end
+
+
+-- Shows the board only when the user wants it AND a character is logged in.
+-- Never touches the saved setting, so loading the addon at the login screen
+-- no longer turns the scoreboard off permanently.
+function Display:refresh_visibility(logged_in)
+    if logged_in == nil then
+        local info = windower.ffxi.get_info()
+        logged_in = info and info.logged_in
+    end
+
+    self.shown = (self.settings.visible and logged_in) and true or false
+    if self.shown then
         self.text:show()
     else
         self.text:hide()
     end
-
-    self.visible = v
-    self.settings.visible = v
-    self.settings:save()
 end
 
 
@@ -131,26 +134,21 @@ end
 
 
 -- Returns following two element pair:
--- 1) table of sorted 2-tuples containing {player, damage}
+-- 1) array of {player, damage} pairs, highest damage first
 -- 2) integer containing the total damage done
 function Display:get_sorted_player_damage()
     -- In order to sort by damage, we have to first add it all up into a table
     -- and then build a table of sortable 2-tuples and then finally we can sort...
-    local mob, players
     local player_total_dmg = T{}
 
     if self.db:empty() then
-        return {}, 0
+        return T{}, 0
     end
 
-    for mob, players in self.db:iter() do
-        -- If the filter isn't active, include all mobs
+    -- db:iter() already skips mobs that don't match the active filters
+    for _, players in self.db:iter() do
         for player_name, player in pairs(players) do
-            if player_total_dmg[player_name] then
-                player_total_dmg[player_name] = player_total_dmg[player_name] + player.damage
-            else
-                player_total_dmg[player_name] = player.damage
-            end
+            player_total_dmg[player_name] = (player_total_dmg[player_name] or 0) + player.damage
         end
     end
 
@@ -169,9 +167,17 @@ function Display:get_sorted_player_damage()
 end
 
 
+local function format_percent(damage, total)
+    if total > 0 then
+        return '(%.1f%%)':format(100 * damage / total)
+    end
+    return '(0%)'
+end
+
+
 -- Updates the main display with current filter/damage/dps status
 function Display:update()
-    if not self.visible then
+    if not self.shown then
         -- no need build a display while it's hidden
         return
     end
@@ -180,36 +186,29 @@ function Display:update()
         self:reset()
         return
     end
-    local damage_table, total_damage
-    damage_table, total_damage = self:get_sorted_player_damage()
+    local damage_table, total_damage = self:get_sorted_player_damage()
 
     local display_table = T{}
-    local player_lines = 0
-    local alli_damage = 0
-    for k, v in pairs(damage_table) do
-        if player_lines < self.settings.numplayers then
-            local dps
-            if dps_clock.clock == 0 then
-                dps = "N/A"
-            else
-                dps = '%.2f':format(math.round(v[2] / dps_clock.clock, 2))
-            end
-
-            local percent
-            if total_damage > 0 then
-                percent = '(%.1f%%)':format(100 * v[2] / total_damage)
-            else
-                percent = '(0%)'
-            end
-            display_table:append('%-25s%7.0f%8s %7s':format(v[1], v[2], percent, dps))
+    -- ipairs: damage_table is sorted, and pairs() doesn't promise to keep that order
+    for i, v in ipairs(damage_table) do
+        if i > self.settings.numplayers then
+            break
         end
-        alli_damage = alli_damage + v[2] -- gather this even for players not displayed
-        player_lines = player_lines + 1
+
+        local dps
+        if dps_clock.clock == 0 then
+            dps = "N/A"
+        else
+            dps = '%.2f':format(math.round(v[2] / dps_clock.clock, 2))
+        end
+
+        display_table:append('%-25s%7.0f%8s %7s':format(v[1], v[2], format_percent(v[2], total_damage), dps))
     end
 
+    -- total_damage already includes players beyond the NumPlayers cut-off
     if self.settings.showallidps and dps_clock.clock > 0 then
         display_table:append('-':rep(17))
-        display_table:append('Alli DPS: ' .. '%7.1f':format(alli_damage / dps_clock.clock))
+        display_table:append('Alli DPS: ' .. '%7.1f':format(total_damage / dps_clock.clock))
     end
 
     self.text:text(self:build_scoreboard_header() .. table.concat(display_table, '\n'))
@@ -266,7 +265,7 @@ local function wrap_elements(elements, header, alt, sep)
         end
         return baked_lines
     else
-        header_line = T{}
+        local header_line = T{}
         header_line:append(header)
         lines:append(header_line)
         while i <= #elements do
@@ -281,27 +280,31 @@ local function wrap_elements(elements, header, alt, sep)
 end
 
 
-local function slow_output(chatprefix, lines, limit)
+local function slow_output(chatprefix, lines)
+    if #lines == 0 then
+        return
+    end
     -- this is funky but if we don't wait like this, the lines will spew too fast and error
     windower.send_command(lines:map(function (l) return chatprefix .. l end):concat('; wait 1.2 ; '))
 end
 
 
-function Display:report_summary (...)
-    local chatmode, tell_target = table.unpack({...})
+function Display:report_summary (chatmode, tell_target)
+    local damage_table, total_damage = self:get_sorted_player_damage()
 
-    local damage_table, total_damage
-    damage_table, total_damage = self:get_sorted_player_damage()
+    if #damage_table == 0 or total_damage <= 0 then
+        sb_output('No damage to report yet.')
+        return
+    end
 
     local elements = T{}
-    for k, v in pairs(damage_table) do
+    for _, v in ipairs(damage_table) do
         elements:append('%s %.0f(%.1f%%)':format(v[1], v[2], 100 * v[2]/total_damage))
     end
 
     -- Send the report to the specified chatmode
     slow_output(build_input_command(chatmode, tell_target),
-                wrap_elements(elements, 'Damage: ', self.settings.oneperline),
-                self.settings.numplayers)
+                wrap_elements(elements, 'Damage: ', self.settings.oneperline))
 end
 
 -- This is a table of the line aggregators and related utilities
@@ -316,57 +319,62 @@ Display.stat_summaries._format_title = function (msg)
         return ' ':rep(border_len) .. msg .. ' ':rep(border_len)
     end
 
-    
-Display.stat_summaries['range'] = function (stats, filters, options)
-        
-        local lines = T{}
-        for name, pair in pairs(stats) do
-            lines:append('%-20s %d min   %d max':format(name, pair[1], pair[2]))
-        end
 
-        if #lines > 0 and options and options.name then
-            sb_output(Display.stat_summaries._format_title('-= '..options.name..' (' .. filters .. ') =-'))
-            sb_output(lines)
-        end
-    end
-
-    
-Display.stat_summaries['average'] = function (stats, filters, options)
-        
-        local lines = T{}
-        for name, pair in pairs(stats) do
-            if options and options.percent then
-                lines:append('%-20s %.2f%% (%d sample%s)':format(name, 100 * pair[1], pair[2],
-                                                                      pair[2] == 1 and '' or 's'))
+-- Returns the stat lines for one stat, best first, skipping players with no samples.
+-- Each line is '<name padded> <value>'.
+local function stat_lines(stats, options)
+    local rows = T{}
+    for name, pair in pairs(stats) do
+        if pair[2] > 0 then
+            local line
+            if options.category == 'range' then
+                line = '%-20s %d min   %d max':format(name, pair[1], pair[2])
+            elseif options.percent then
+                line = '%-20s %.2f%% (%d sample%s)':format(name, 100 * pair[1], pair[2],
+                                                            pair[2] == 1 and '' or 's')
             else
-                lines:append('%-20s %d (%ds)':format(name, pair[1], pair[2]))
+                line = '%-20s %d (%ds)':format(name, pair[1], pair[2])
             end
-        end
-
-        if #lines > 0 and options and options.name then
-            sb_output(Display.stat_summaries._format_title('-= '..options.name..' (' .. filters .. ') =-'))
-            sb_output(lines)
+            -- sort ranges by max, everything else by the value itself
+            rows:append({options.category == 'range' and pair[2] or pair[1], line})
         end
     end
+    table.sort(rows, function(a, b) return a[1] > b[1] end)
+    return rows:map(function (r) return r[2] end)
+end
 
-    
--- This is a closure around a hash-based dispatcher. Some conveniences are
--- defined for the actual stat display functions.
-Display.show_stat = function()
-    return function (self, stat, player_filter)
-        local stats = self.db:query_stat(stat, player_filter)
-        local filters = self.db:get_filters()
-        local filter_str
 
-        if filters:empty() then
-            filter_str = 'All mobs'
-        else
-            filter_str = filters:concat(', ')
-        end
-        
-        Display.stat_summaries[Display.stat_summaries._all_stats[stat].category](stats, filter_str, Display.stat_summaries._all_stats[stat])
+local function print_stat(stats, filters, options)
+    local lines = stat_lines(stats, options)
+    if #lines > 0 then
+        sb_output(Display.stat_summaries._format_title('-= '..options.name..' (' .. filters .. ') =-'))
+        sb_output(lines)
+    else
+        sb_output('No ' .. options.name .. ' data yet (' .. filters .. ').')
     end
-end()
+end
+
+Display.stat_summaries['range']   = print_stat
+Display.stat_summaries['average'] = print_stat
+
+
+function Display:filter_string()
+    local filters = self.db:get_filters()
+    if filters:empty() then
+        return 'All mobs'
+    end
+    return filters:concat(', ')
+end
+
+
+function Display:show_stat(stat, player_filter)
+    local options = Display.stat_summaries._all_stats[stat]
+    if not options then
+        return
+    end
+    local stats = self.db:query_stat(stat, player_filter)
+    Display.stat_summaries[options.category](stats, self:filter_string(), options)
+end
 
 
 -- TODO: This needs to be factored somehow to take better advantage of similar
@@ -376,8 +384,8 @@ Display.stat_summaries._all_stats = T{
     ['racc']       = {percent=true,  category="average", name='Ranged Accuracy'},
     ['crit']       = {percent=true,  category="average", name='Melee Crit. Rate'},
     ['rcrit']      = {percent=true,  category="average", name='Ranged Crit. Rate'},
-    ['wsavg']      = {percent=false, category="average", name='WS Average'}, 
-    ['wsacc']      = {percent=true,  category="average", name='WS Accuracy'}, 
+    ['wsavg']      = {percent=false, category="average", name='WS Average'},
+    ['wsacc']      = {percent=true,  category="average", name='WS Accuracy'},
     ['mavg']       = {percent=false, category="average", name='Melee Non-Crit. Avg. Damage'},
     ['mrange']     = {percent=false, category="range",   name='Melee Non-Crit. Range'},
     ['critavg']    = {percent=false, category="average", name='Melee Crit. Avg. Damage'},
@@ -386,31 +394,72 @@ Display.stat_summaries._all_stats = T{
     ['rrange']     = {percent=false, category="range",   name='Ranged Non-Crit. Range'},
     ['rcritavg']   = {percent=false, category="average", name='Ranged Crit. Avg. Damage'},
     ['rcritrange'] = {percent=false, category="range",   name='Ranged Crit. Range'},}
-function Display:report_stat(stat, args)
-    if Display.stat_summaries._all_stats:containskey(stat) then
-        local stats = self.db:query_stat(stat, args.player)
 
-        local elements = T{}
-        local header   = Display.stat_summaries._all_stats[stat].name .. ': '
-        for name, stat_pair in pairs(stats) do
-            if stat_pair[2] > 0 then
-                if Display.stat_summaries._all_stats[stat].category == 'range' then
-                    elements:append({stat_pair[1], ('%s %d~%d'):format(name, stat_pair[1], stat_pair[2])})
-                elseif Display.stat_summaries._all_stats[stat].percent then
-                    elements:append({stat_pair[1], ('%s %.2f%% (%ds)'):format(name, stat_pair[1] * 100, stat_pair[2])})
-                else
-                    elements:append({stat_pair[1], ('%s %d (%ds)'):format(name, stat_pair[1], stat_pair[2])})
-                end
+
+function Display:report_stat(stat, args)
+    local options = Display.stat_summaries._all_stats[stat]
+    if not options then
+        return
+    end
+
+    local stats = self.db:query_stat(stat, args.player)
+
+    local elements = T{}
+    local header   = options.name .. ': '
+    for name, stat_pair in pairs(stats) do
+        if stat_pair[2] > 0 then
+            if options.category == 'range' then
+                elements:append({stat_pair[2], ('%s %d~%d'):format(name, stat_pair[1], stat_pair[2])})
+            elseif options.percent then
+                elements:append({stat_pair[1], ('%s %.2f%% (%ds)'):format(name, stat_pair[1] * 100, stat_pair[2])})
+            else
+                elements:append({stat_pair[1], ('%s %d (%ds)'):format(name, stat_pair[1], stat_pair[2])})
             end
         end
-        table.sort(elements, function(a, b)
-            return a[1] > b[1]
-        end)
-
-        -- Send the report to the specified chatmode
-        local wrapped = wrap_elements(elements:slice(1, self.settings.numplayers):map(function (p) return p[2] end), header, self.settings.oneperline)
-        slow_output(build_input_command(args.chatmode, args.telltarget), wrapped, self.settings.numplayers)
     end
+
+    if #elements == 0 then
+        sb_output('No ' .. options.name .. ' data to report yet.')
+        return
+    end
+
+    table.sort(elements, function(a, b)
+        return a[1] > b[1]
+    end)
+
+    -- Send the report to the specified chatmode
+    local wrapped = wrap_elements(elements:slice(1, self.settings.numplayers):map(function (p) return p[2] end), header, self.settings.oneperline)
+    slow_output(build_input_command(args.chatmode, args.telltarget), wrapped)
+end
+
+
+-- Plain-text dump of the current parse, used by //sb save.
+function Display:build_parse_text()
+    local out = T{}
+    out:append('Scoreboard v' .. _addon.version .. ' parse - ' .. os.date('%Y-%m-%d %H:%M'))
+    out:append('Mobs: ' .. self:filter_string())
+    out:append('DPS clock: ' .. dps_clock:to_string())
+    out:append('')
+
+    local damage_table, total_damage = self:get_sorted_player_damage()
+    out:append('%-25s%9s%9s%9s':format('Damage', 'Total', 'Pct', 'DPS'))
+    for _, v in ipairs(damage_table) do
+        local dps = dps_clock.clock > 0 and '%.2f':format(v[2] / dps_clock.clock) or 'N/A'
+        out:append('%-25s%9.0f%9s%9s':format(v[1], v[2], format_percent(v[2], total_damage), dps))
+    end
+    out:append('%-25s%9.0f':format('Total', total_damage))
+
+    for _, stat in ipairs(self.db.player_stat_fields) do
+        local options = Display.stat_summaries._all_stats[stat]
+        local lines = stat_lines(self.db:query_stat(stat), options)
+        if #lines > 0 then
+            out:append('')
+            out:append('-= ' .. options.name .. ' =-')
+            out:extend(lines)
+        end
+    end
+
+    return out:concat('\n') .. '\n'
 end
 
 
@@ -452,5 +501,3 @@ ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ]]
-
-

@@ -1,18 +1,7 @@
 local Player = require 'player'
 local MergedPlayer = require 'mergedplayer'
 
-local DamageDB = {
-    db = T{},
-    filter = T{}
-}
-
---[[
-DamageDB.player_stat_fields = T{
-    'mmin', 'mmax', 'mavg',
-    'rmin', 'rmax', 'ravg',
-    'wsmin', 'wsmax', 'wsavg'
-}
-]]
+local DamageDB = {}
 
 DamageDB.player_stat_fields = T{
     'mavg', 'mrange', 'critavg', 'critrange',
@@ -23,6 +12,10 @@ DamageDB.player_stat_fields = T{
 
 function DamageDB:new (o)
     o = o or {}
+    -- Per-instance tables. Defining these on the DamageDB class meant every
+    -- instance shared (and mutated) the same db until the first reset().
+    o.db     = o.db or T{}
+    o.filter = o.filter or T{}
     setmetatable(o, self)
     self.__index = self
     
@@ -55,8 +48,12 @@ function DamageDB:_filter_contains_mob(mob_name)
         return true
     end
     
+    local name = mob_name:lower()
     for _, mob_pattern in ipairs(self.filter) do
-        if mob_name:lower():find(mob_pattern:lower()) then
+        -- pcall: Lua only reports some malformed patterns when matching reaches
+        -- them. An error here would otherwise kill the update loop every tick.
+        local ok, found = pcall(string.find, name, mob_pattern)
+        if ok and found then
             return true
         end
     end
@@ -69,8 +66,23 @@ function DamageDB:clear_filters()
 end
 
 
+-- Adds a mob name pattern (substring or Lua pattern). Returns true, or false plus
+-- an error message when the pattern is malformed.
 function DamageDB:add_filter(mob_pattern)
-    if mob_pattern then self.filter:append(mob_pattern) end
+    if not mob_pattern then
+        return false, 'no pattern given'
+    end
+    mob_pattern = mob_pattern:lower()
+
+    local ok, err = pcall(string.find, string.rep('a', 32), mob_pattern)
+    if not ok then
+        return false, err
+    end
+
+    if not self.filter:contains(mob_pattern) then
+        self.filter:append(mob_pattern)
+    end
+    return true
 end
 
 

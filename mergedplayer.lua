@@ -20,10 +20,6 @@ function MergedPlayer:new (o)
     return o
 end
 
---[[
-    'wsmin', 'wsmax', 'wsavg'
-]]
-
 function MergedPlayer:mavg()
     local hits, hit_dmg = 0, 0
     
@@ -209,19 +205,9 @@ end
 function MergedPlayer:wsavg()
     local wsdmg   = 0
     local wscount = 0
-    --[[
-    for _, p in pairs(self.players) do
-        for _, dmgtable in pairs(p.ws) do
-            for _, dmg in pairs(dmgtable) do
-                wsdmg = wsdmg + dmg
-                wscount = wscount + 1
-            end
-        end 
-    end
-    ]]
-    
-    for _, p in pairs(self.players) do
-        for _, dmg in pairs(p.ws) do
+
+    for _, p in ipairs(self.players) do
+        for _, dmg in ipairs(p.ws) do
             wsdmg = wsdmg + dmg
             wscount = wscount + 1
         end
@@ -249,76 +235,6 @@ function MergedPlayer:wsacc()
         return {0, 0}
     end
 end
-
--- Unused atm
-function MergedPlayer:merge(other)
-    self.damage = self.damage + other.damage
-
-    for ws_id, values in pairs(other.ws) do
-        if self.ws[ws_id] then
-            for _, value in ipairs(values) do
-                self.ws[ws_id]:append(value)
-            end
-        else
-            self.ws[ws_id] = table.copy(values)
-        end
-    end
-    
-    self.m_hits   = self.m_hits + other.m_hits
-    self.m_misses = self.m_misses + other.m_misses
-    self.m_min    = math.min(self.m_min, other.m_min)
-    self.m_max    = math.max(self.m_max, other.m_max)
-    
-    local total_m_hits = self.m_hits + other.m_hits
-    if total_m_hits > 0 then
-        self.m_avg    = self.m_avg  * self.m_hits/total_m_hits +
-                        other.m_avg * other.m_hits/total_m_hits
-    else
-        self.m_avg = 0
-    end
-    
-    self.m_crits   = self.m_crits + other.m_crits
-    self.m_crit_min = math.min(self.m_crit_min, other.m_crit_min)
-    self.m_crit_max = math.max(self.m_crit_max, other.m_crit_max)
-
-    local total_m_crits  = self.m_crits + other.m_crits
-    if total_m_crits > 0 then
-        self.m_crit_avg = self.m_crit_avg  * self.m_crits / total_m_crits +
-                          other.m_crit_avg * other.m_crits / total_m_crits
-    else
-        self.m_crit_avg = 0
-    end
-    
-    self.r_hits   = self.r_hits + other.r_hits
-    self.r_misses = self.r_misses + other.r_misses
-    self.r_min    = math.min(self.r_min, other.r_min)
-    self.r_max    = math.max(self.r_max, other.r_max)
-
-    local total_r_hits = self.r_hits + other.r_hits
-    if total_r_hits > 0 then
-        self.r_avg    = self.r_avg  * self.r_hits/total_r_hits +
-                        other.r_avg * other.r_hits/total_r_hits
-    else
-        self.r_avg = 0
-    end
-    
-    self.r_crits    = self.r_crits + other.r_crits
-    self.r_crit_min = math.min(self.r_crit_min, other.r_crit_min)
-    self.r_crit_max = math.max(self.r_crit_max, other.r_crit_max)
-
-    local total_r_crits  = self.r_crits + other.r_crits
-    if total_r_crits > 0 then
-        self.r_crit_avg = self.r_crit_avg  * self.r_crits / total_r_crits +
-                          other.r_crit_avg * other.r_crits / total_r_crits
-    else
-        self.r_crit_avg = 0
-    end
-    
-    self.jobabils = self.jobabils + other.jobabils
-    self.spells   = self.spells + other.spells
-end
-
-
 
 
 return MergedPlayer

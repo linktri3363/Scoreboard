@@ -1,10 +1,10 @@
 Author: Suji
-Version: 1.09
+Version: 1.16
 Addon to show alliance DPS and damage in real time.
 Abbreviation: //sb
 
 This addon allows players to see their DPS live while fighting enemies. Party
-and alliance member DPS is also dispalyed. In addition to DPS, each player's
+and alliance member DPS is also displayed. In addition to DPS, each player's
 total damage and their percent contribution is also displayed.
 
 Notable features:
@@ -13,8 +13,9 @@ Notable features:
 * Ability to filter only the mobs you want to see damage for.
 * 'Report' command for reporting damage back to where you like.
 
-DPS accumulation is active whenever anyone in your alliance is currently
-in battle.
+Damage is parsed for your whole alliance whether or not you are engaged, so
+support jobs fighting from the back line still see everyone's numbers. The DPS
+clock runs whenever anyone in your alliance (or their pet) is engaged.
 
 All in-game commands are prefixed with "//sb" or "//scoreboard", for
 example: "//sb help".
@@ -79,32 +80,36 @@ Command list:
 
 * STAT <statname> [<player>]
   View specific parser stats. This will respect the current filter settings.
-  Valid stats are: acc, racc, crit, rcrit
+  Valid stats are the same as for REPORTSTAT.
   Examples:
   //sb stat acc            Shows accuracy for everyone
   //sb stat crit Flippant  Only show crit rate for Flippant
 
+* SAVE [<filename>]
+  Writes the current parse (damage summary and all stats) to
+  addons/scoreboard/data/parses/. Without a filename, one is made from the
+  date and time. Existing files are never overwritten.
+
+* SET <flag> <value>
+  Changes a setting and saves it. Flags:
+  NumPlayers (1-64), BGTransparency (0-255), Font, SBColor,
+  and true/false flags: CombinePets, ShowAlliDPS, ResetFilters, ShowFellow,
+  OnePerLine, CompactSC, CreditPetDamageToOwner.
+  If both CombinePets and CreditPetDamageToOwner are true, pet damage is
+  credited to the owner.
+
 The settings file, located in addons/scoreboard/data/settings.xml, contains
-additional configuration options:
-* posX - x coordinate for position
-* posY - y coordinate for position
-* numPlayers - The maximum number of players to display damage for
-* bgTransparency - Transparency level for the background. 0-255 range
-* font - The font for the Scoreboard. This defaults to Courier but it
-         it may be changed to one of the following fonts:
-         Fixedsys, Lucida Console, Courier, Courier New, MS Mincho,
-         Consolas, Dejavu Sans Mono.
-* fontsize - Size of Scoreboard's font
-* sbcolor - Color of scoreboard's chat log output
-* showallidps - Set to true to display the alliance DPS, false otherwise.
-* resetfilters - Set to true if you want filters reset when you "//sb reset", false otherwise.
-* showfellow - Set to true to display your adventuring fellow's DPS, false otherwise.
+the same options plus:
+* display/pos/x, display/pos/y - position (or drag the board, or //sb pos)
+* display/text/font - one of: Fixedsys, Lucida Console, Courier, Courier New,
+                      MS Mincho, Consolas, Dejavu Sans Mono
+* display/text/size - font size
+* UpdateFrequency - seconds between board refreshes (default 0.5)
  
 Caveats:
 * DPS is an approximation, although I tested it manually and found it to
-  be very accurate. Because DPS accumulation is based on the game's notion
-  of when you are in battle, if someone else engages before you, your DPS
-  will suffer. Try to engage fast to get a better approximation.
+  be very accurate. The DPS clock starts when anyone in the alliance
+  engages, so if you engage late, your personal DPS will read a bit low.
 
 * The methods used in here cause some discrepancies with the data reported
   by KParser. In some cases, Scoreboard will report more damage, which 

@@ -14,7 +14,6 @@ function Player:new (o)
     assert(o.name, "Must pass a name to player constructor")
     -- attrs should be defined in Player above but due to interpreter bug it's here for now
     local attrs = {
-        clock = nil,            -- specific DPS clock for this player
         damage = 0,             -- total damage done by this player
         ws  = T{},              -- table of all WS and their corresponding damage
         ws_misses = 0,          -- total ws misses
@@ -36,15 +35,6 @@ function Player:new (o)
         r_crit_min = math.huge, -- minimum ranged crit
         r_crit_max = 0,         -- maximum ranged crit
         r_crit_avg = 0,         -- avg ranged crit
-        jobabils = 0,           -- total damage from JAs
-        spells = 0,             -- total damage from spells
-        
-        parries = 0,            -- total number of parries
-        blocks = 0,             -- total number of blocks/guards
-        nonblocks = 0,          -- total number of nonblocks
-        evades = 0,             -- total number of evades
-        damage_taken = 0,       -- total damage taken by this player
-        
     }
     attrs.name = o.name
     o = attrs
@@ -66,14 +56,8 @@ function Player:add_damage(damage)
 end
 
 
+-- ws_name is currently unused: WS stats are pooled across all weapon skills.
 function Player:add_ws_damage(ws_name, damage)
-    --[[
-    if not self.ws[ws_name] then
-        self.ws[ws_name] = L{}
-    end
-    
-    self.ws[ws_name]:append(damage)
-    ]]
     self.ws:append(damage)
     self.damage = self.damage + damage
 end
@@ -114,7 +98,7 @@ function Player:add_r_hit(damage)
     -- increment hits
     self.r_hits = self.r_hits + 1
 
-    -- update min/max/avg melee values
+    -- update min/max/avg ranged values
     self.r_min = math.min(self.r_min, damage)
     self.r_max = math.max(self.r_max, damage)
     self.r_avg = self.r_avg * (self.r_hits - 1)/self.r_hits + damage/self.r_hits
@@ -128,7 +112,7 @@ function Player:add_r_crit(damage)
     -- increment crits
     self.r_crits = self.r_crits + 1
 
-    -- update min/max/avg melee values
+    -- update min/max/avg ranged values
     self.r_crit_min = math.min(self.r_crit_min, damage)
     self.r_crit_max = math.max(self.r_crit_max, damage)
     self.r_crit_avg = self.r_crit_avg * (self.r_crits - 1)/self.r_crits + damage/self.r_crits
