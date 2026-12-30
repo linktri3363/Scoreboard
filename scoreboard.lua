@@ -1,4 +1,4 @@
--- Scoreboard addon for Windower4. See readme.txt for a complete description.
+-- Scoreboard addon for Windower4. See README.md for a complete description.
 
 _addon.name = 'Scoreboard'
 _addon.author = 'Suji'
